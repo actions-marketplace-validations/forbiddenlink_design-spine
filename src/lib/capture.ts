@@ -5,7 +5,7 @@ import AxeBuilder from '@axe-core/playwright'
 import { type Browser, type BrowserContext, chromium, type Request } from 'playwright'
 import { PNG } from 'pngjs'
 import { ariaFileFor } from './aria.ts'
-import { findBlankBoxes } from './blank.ts'
+import { findBlankBoxes, findBlankPage } from './blank.ts'
 import { sha256 } from './hash.ts'
 import { fingerprint, validateManifest } from './manifest.ts'
 import { routeSlug, tileFilename, tileId } from './names.ts'
@@ -409,6 +409,26 @@ function fixedOverlays(): string[] {
     )
 }
 
+/** A Next.js link prefetch (or RSC fetch) that Chromium cancelled; users never see it. */
+export function isAbortedPrefetch(
+  errorText: string | undefined,
+  url: string,
+  headers: Record<string, string>,
+): boolean {
+  if (!errorText?.includes('ERR_ABORTED')) return false
+  if (
+    headers['next-router-prefetch'] !== undefined ||
+    headers.rsc !== undefined ||
+    /prefetch/i.test(headers.purpose ?? headers['sec-purpose'] ?? '')
+  )
+    return true
+  try {
+    return new URL(url).searchParams.has('_rsc')
+  } catch {
+    return false
+  }
+}
+
 export function requestFailureCode(errorText?: string): string {
   return errorText?.match(/^net::ERR_[A-Z0-9_]+\b/)?.[0] ?? 'Network request failed'
 }
@@ -578,6 +598,13 @@ async function captureTile(
       // The browser logs "Failed to load resource" for a mocked error status too. The author chose
       // that status to reach an error state, so it is not a defect of the screen.
       if (m.type() === 'error' && mockedUrls.has(m.location().url)) return
+      // Likewise for the main document when the state expects its status (a 404 page).
+      if (
+        m.type() === 'error' &&
+        expectedDocument(m.location().url) &&
+        m.text().includes(`status of ${job.state.expectStatus}`)
+      )
+        return
       if (m.type() === 'error' && tile.consoleErrors.length < 20)
         tile.consoleErrors.push(redactUrls(m.text()).slice(0, 200))
     })
@@ -585,6 +612,9 @@ async function captureTile(
       if (tile.pageErrors.length < 20) tile.pageErrors.push(redactUrls(e.message).slice(0, 200))
     })
     const navigationStarted = performance.now()
+    const documentUrl = manifest.baseUrl.replace(/\/$/, '') + job.path
+    const expectedDocument = (u: string): boolean =>
+      job.state.expectStatus !== undefined && u.split('#')[0] === documentUrl
     const recordedRequests = new WeakSet<Request>()
     const requestErrors: NonNullable<Tile['requestErrors']> = []
     tile.requestErrors = requestErrors
@@ -598,15 +628,11 @@ async function captureTile(
         return
       // A router cancelling its own speculative request is not a defect. Next.js aborts link
       // prefetches when it has what it needs, which flagged every tile of a healthy app.
-      if (status === undefined && request.failure()?.errorText.includes('ERR_ABORTED')) {
-        const headers = request.headers()
-        if (
-          headers['next-router-prefetch'] !== undefined ||
-          headers.rsc !== undefined ||
-          /prefetch/i.test(headers.purpose ?? headers['sec-purpose'] ?? '')
-        )
-          return
-      }
+      if (
+        status === undefined &&
+        isAbortedPrefetch(request.failure()?.errorText, request.url(), request.headers())
+      )
+        return
       recordedRequests.add(request)
       requestErrors.push({
         url: safeUrl(request.url()).slice(0, 500),
@@ -618,7 +644,16 @@ async function captureTile(
       })
     }
     page.on('response', (response) => {
-      if (response.status() >= 400) recordRequestError(response.request(), response.status())
+      const request = response.request()
+      // A state that expects this status (a 404 page) chose it; the document is not a defect.
+      if (
+        request.resourceType() === 'document' &&
+        request.frame() === page.mainFrame() &&
+        expectedDocument(request.url()) &&
+        response.status() === job.state.expectStatus
+      )
+        return
+      if (response.status() >= 400) recordRequestError(request, response.status())
     })
     page.on('requestfailed', (request) => recordRequestError(request))
     // `load` first, then a bounded wait for network idle. Pages that poll (live
@@ -776,7 +811,13 @@ async function captureTile(
       }))
     tile.brokenImages = m.brokenImages.map(redactUrls)
     tile.textClipped = m.textClipped
-    const boxes = findBlankBoxes(PNG.sync.read(buf), m.candidates.map(toImage))
+    const shot = PNG.sync.read(buf)
+    const boxes = findBlankBoxes(shot, m.candidates.map(toImage))
+    // A fully blank page has no candidates to contrast with, so check the whole screenshot.
+    if (!boxes.length) {
+      const page = findBlankPage(shot)
+      if (page) boxes.push(page)
+    }
     tile.blankRegions = { count: boxes.length, boxes }
     tile.consoleErrors = [...new Set(tile.consoleErrors)].slice(0, 5)
     tile.pageErrors = [...new Set(tile.pageErrors)].slice(0, 5)
