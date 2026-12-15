@@ -15,7 +15,7 @@ spine critique --only-flagged --limit 8     # optional vision pass through the c
 spine review                                # http://localhost:4747 contact sheet
 spine approve                               # approved tiles -> .design-spine/baselines/
 spine diff --threshold 0.002                # compatible pixel-only check
-spine diff --require-baselines              # fail on new screens, no fresh approval required
+spine diff --allow-new                      # report screens with no baseline as new instead of failing
 spine diff --strict                         # complete, approved, compatible evidence gate
 spine diff --summary summary.md             # also append a Markdown summary (used for the CI job summary)
 spine report --out review.html              # portable offline evidence and saved decisions
@@ -42,7 +42,7 @@ spine prune --keep 5                        # delete old runs; baselines and lat
 | `import lost-pixel [--config f] [--pages f] [--out design-spine.json] [--force]` | Writes a manifest from a Lost Pixel config's `pageShots`. The config file (`lostpixel.config.ts`, `.js`, `.cjs` or `.mjs`) is executed to read it, as Lost Pixel does, using its `default` export, then `config`, then the module. Pages that share a path become states of one route, and a query string moves into the state's `query`. `pageShots.mask` and page masks become comparison masks. All breakpoints and viewport widths become the shared `viewports`. A `172.17.0.1` Docker-bridge `baseUrl` is changed to `localhost`. Per-page threshold, per-page widths, `waitBeforeScreenshot` and `pagesJsonUrl` have no exact equivalent and are listed as notes; pass the saved JSON of `pagesJsonUrl` with `--pages`. Storybook and custom shots are not imported. |
 | `prune [--keep 5] [--dry-run]` | Deletes run directories older than the newest `--keep`, never the run `latest` points at and never baselines. Prints what was (or would be) deleted and the space freed. A 300-tile run is roughly 50 MB. |
 | `mcp` | Read-only MCP server over stdio. See Use from an MCP client. |
-| `fleet index\|check\|list [--project name] [--run latest] [--fleet-dir dir] [--strict] [--top 5]` | Compares this project's screens with other projects you own, to catch a shared recipe before it ships. `index` adds or replaces this project in the fleet index (default `~/.design-spine/fleet`, or `SPINE_FLEET_DIR`). Only the widest viewport is used, cropped to the first 16:10 screen. `check` finds each screen's closest match in other projects of the same theme, prints `look` (CLIP image similarity: layout, type, composition) and `palette` (color histogram), and writes `.design-spine/fleet.json`. A screen is flagged at look 78% or above; palette is shown but never flags, because most sites share a white or near-black palette. `check` only warns; `--strict` exits 1 when a screen is flagged. Look needs the optional `@huggingface/transformers` package (the model downloads on first use, about 350 MB); without it fleet compares palette only and flags nothing. The 78% threshold comes from 31 live homepages (look p97 was 75%); treat a flag as a prompt to compare the two screens side by side, not as proof. |
+| `fleet index\|check\|list [--project name] [--run latest] [--fleet-dir dir] [--strict] [--top 5]` | Compares this project's screens with other projects you own, to catch a shared recipe before it ships. `index` adds or replaces this project in the fleet index (default `~/.design-spine/fleet`, or `SPINE_FLEET_DIR`). Only the widest viewport is used, cropped to the first 16:10 screen. `check` finds each screen's closest match in other projects of the same theme, prints `look` (CLIP image similarity: layout, type, composition) and `palette` (color histogram), and writes `.design-spine/fleet.json`. A screen is flagged at look 78% or above; palette is shown but never flags, because most sites share a white or near-black palette. `check` only warns; `--strict` exits 1 when a screen is flagged. Look needs the optional `@huggingface/transformers` package, which spine does not install for you (`npm install -D @huggingface/transformers`; the model downloads on first use, about 350 MB); without it fleet compares palette only and flags nothing. The 78% threshold comes from 31 live homepages (look p97 was 75%); treat a flag as a prompt to compare the two screens side by side, not as proof. |
 | `refs add\|check\|list` | Measure reference sites into a named set (`refs add <url...> --set calm`), then show where this project's heading size, body size, scale, section padding, container width and radius sit against the set's middle half (`refs check --set calm`). Both sides use one extractor at 1440px. Writes `.design-spine/refs.json`. |
 | `motion` | Load each route's first plain state at 1280px, wait for entrance animations, scroll to the bottom and report frame times (p50/p95/p99/worst), long animation frames and layout shift. Flags p95 above 33ms, a frame of 200ms or more, and layout shift above 0.1. Each page is measured 3 times and the median of each value is reported (`--runs n`, 1 to 20), because a single run can show a load-time freeze that does not repeat. By default pages are measured in a 1280px window at full speed, which on a fast laptop hides most stutter. Add `--phone` to slow the processor 4x and use a 390px touch window before trusting a clean result for mobile visitors. The review app shows the results and clips in its Motion panel. `--video` records a scroll-through clip per page in a second pass (recording would skew the timings). Writes `.design-spine/motion/motion.json`; `--strict` exits 1 on any issue. |
 
@@ -110,7 +110,7 @@ The first run builds `design-spine-capture:<playwright version>-bun<bun version>
 The GitHub Action uploads `design-spine-run` and `design-spine-report`. Artifact names must be unique within a workflow run, so two matrix jobs with the defaults collide and the second upload fails. Set the optional `name-suffix` input to a value that differs per job:
 
 ```yaml
-- uses: forbiddenlink/design-spine@v0.6.1
+- uses: forbiddenlink/design-spine@v0.7.0
   with:
     name-suffix: ${{ matrix.os }}
 ```
@@ -126,7 +126,7 @@ permissions:
   contents: read
   statuses: write
 steps:
-  - uses: forbiddenlink/design-spine@v0.6.1
+  - uses: forbiddenlink/design-spine@v0.7.0
     with:
       commit-status: "true"
 ```
@@ -245,7 +245,7 @@ When `accessibility` is enabled, axe scans the rendered state for WCAG 2/2.1 A/A
 
 ## Complete sign-off and evidence inspection
 
-Use `spine diff --require-baselines` in CI to fail on missing baselines as well as changed or unreadable captures. Unchanged screens do not need a new review in that run. The GitHub Action exposes the same opt-in policy as `require-baselines: "true"`. This does not require full coverage or matching provenance; use `--strict` for those guarantees. When both flags are present, strict sign-off still applies. The recorded diff and job summary identify the selected policy.
+`spine diff` fails on a captured screen with no baseline, as well as on changed or unreadable captures. Unchanged screens do not need a new review in that run. To report new screens without failing, pass `--allow-new` (the GitHub Action input is `allow-new: "true"`). Before 0.7 this was reversed: missing baselines passed unless you set `--require-baselines`, which is still accepted. This does not require full coverage or matching provenance; use `--strict` for those guarantees. When both flags are present, strict sign-off still applies. The recorded diff and job summary identify the selected policy.
 
 Default `diff` retains its prior behavior: new tiles are reported without failing solely for missing baselines. `diff --strict` requires known full coverage, every non-excluded tile captured and human-approved, unchanged pixel results, verified original image hashes, matching capture recipes and compatible browser/runtime/platform/policy. Unfinished, failed, filtered, unstable, pending, rejected, missing-baseline, changed-size and incompatible evidence fail. Only explicit manifest exclusions with reasons are permitted. An approved baseline whose screen is no longer in the run (its route or state was removed or renamed) also fails strict; plain `diff` warns about it. To retire such a screen, delete its PNG and its entry in `.design-spine/baselines/manifest.json`. Legacy runs remain readable but cannot pass strict mode; recapture and review them. No command automatically changes review decisions.
 
