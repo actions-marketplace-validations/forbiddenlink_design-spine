@@ -5,10 +5,10 @@ import { Worker } from 'node:worker_threads'
 import { PNG } from 'pngjs'
 import { ariaIntact, structureDiff } from './aria.ts'
 import { type CauseGroup, type CauseInput, changeShape, groupByCause } from './cause.ts'
-import { compareImages, ignoredBoxes, largestChangedRegion } from './diff.ts'
+import { compareImages, ignoredBoxes, pixelVerdict } from './diff.ts'
 import { compatibleProvenance, findingsMatch } from './gate.ts'
 import { containedPng, readJson } from './runs.ts'
-import type { Box, Provenance, RunRecord } from './types.ts'
+import type { BaselineEntry, Box, RunRecord } from './types.ts'
 
 export interface ComparisonEntry {
   status:
@@ -147,20 +147,9 @@ export function* comparisonSteps(
     Number.isSafeInteger(config?.maxRegionPixels) && (config?.maxRegionPixels ?? 0) > 0
       ? config?.maxRegionPixels
       : undefined
-  const manifest = readJson<{
-    tiles?: Record<
-      string,
-      {
-        run?: string
-        findings?: string[]
-        approvedAt?: string
-        provenance?: Provenance
-        recipeHash?: string
-        ariaHash?: string
-        masks?: Box[]
-      }
-    >
-  }>(join(baselineDir, 'manifest.json'))
+  const manifest = readJson<{ tiles?: Record<string, BaselineEntry> }>(
+    join(baselineDir, 'manifest.json'),
+  )
   const tiles: Record<string, ComparisonEntry> = {}
   const images = new Map<string, Uint8Array>()
   const shapes = new Map<string, string | null>()
@@ -185,16 +174,9 @@ export function* comparisonSteps(
       const baselineMeta = manifest?.tiles?.[tile.id]
       const ignored = ignoredBoxes(tile, baselineMeta?.masks)
       let result = compareImages(baseImage, currentImage, threshold, pixelThreshold, ignored)
-      if (
-        maxRegion !== undefined &&
-        !result.exceeds &&
-        result.diff &&
-        result.diffPixels > maxRegion &&
-        largestChangedRegion(result.diff) > maxRegion
-      )
-        result = { ...result, exceeds: true }
+      const verdict = pixelVerdict(result, maxRegion)
       // A subtle change has no perceptual diff pixels to show; render exact differences instead.
-      const subtle = !!result.subtle
+      const subtle = verdict === 'subtle'
       // Keep the exact ratio diff reported; the evidence pass only supplies the image and regions.
       if (subtle)
         result = {
@@ -210,17 +192,14 @@ export function* comparisonSteps(
       const key = `${snapshot}/${encodeURIComponent(tile.id)}`
       images.set(`baseline/${key}`, baseline)
       const entry: ComparisonEntry = {
-        status: result.sizeMismatch
-          ? 'size-changed'
-          : subtle
-            ? 'subtle'
-            : result.exceeds
-              ? 'changed'
-              : unverified
-                ? 'structure-unverified'
-                : structure.length
-                  ? 'structure-changed'
-                  : 'unchanged',
+        status:
+          verdict !== 'unchanged'
+            ? verdict
+            : unverified
+              ? 'structure-unverified'
+              : structure.length
+                ? 'structure-changed'
+                : 'unchanged',
         baselineUrl: `/comparison/baseline/${key}`,
         baselineRun: manifest?.tiles?.[tile.id]?.run,
         approvedAt: manifest?.tiles?.[tile.id]?.approvedAt,
