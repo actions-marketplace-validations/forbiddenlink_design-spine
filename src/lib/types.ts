@@ -68,6 +68,16 @@ export interface Manifest {
   capture?: CapturePolicy
 }
 
+export interface Flake {
+  attempts: number
+  /** Pixels that differ between the last two attempts. */
+  changedPixels: number
+  /** Bounding box of those pixels, in image coordinates. */
+  region?: Box
+  sizeChanged: boolean
+  hint: string
+}
+
 export interface Box {
   x: number
   y: number
@@ -113,6 +123,8 @@ export interface Tile {
   /** sha256 of the accessibility-tree snapshot written beside the screenshot. */
   ariaHash?: string
   stability?: 'stable' | 'unstable'
+  /** Why an unstable screenshot kept changing, from its last two attempts. */
+  flake?: Flake
   masks?: { selector: string; reason: string; boxes: Box[] }[]
   accessibility?: {
     engine: string
@@ -170,6 +182,14 @@ export interface RunRecord {
   /** Set when the manifest captured one theme; baselines of the other theme are not orphans. */
   themesOnly?: 'light' | 'dark'
   provenance?: Provenance
+  /** Set on a run made with `--shard`; `spine merge` removes it. Other shards' tiles are `filtered`. */
+  shard?: ShardInfo
+}
+
+/** Position of a run in a sharded capture; `index` is 1-based. */
+export interface ShardInfo {
+  index: number
+  total: number
 }
 
 export type Decision = 'approve' | 'reject'

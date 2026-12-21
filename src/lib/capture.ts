@@ -6,6 +6,7 @@ import { type Browser, type BrowserContext, chromium, type Request } from 'playw
 import { PNG } from 'pngjs'
 import { ariaFileFor } from './aria.ts'
 import { findBlankBoxes, findBlankPage } from './blank.ts'
+import { explainFlake } from './flake.ts'
 import { sha256 } from './hash.ts'
 import { fingerprint, validateManifest } from './manifest.ts'
 import { routeSlug, tileFilename, tileId } from './names.ts'
@@ -20,12 +21,14 @@ import {
   setLatest,
   writeJson,
 } from './runs.ts'
+import { assignShards, OTHER_SHARD } from './shard.ts'
 import type {
   Box,
   CoverageEntry,
   Manifest,
   Provenance,
   RunRecord,
+  ShardInfo,
   StateDef,
   StressKind,
   Tile,
@@ -386,6 +389,9 @@ function fixedOverlays(): string[] {
     return `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${cls ? `.${cls}` : ''}${role ? `[role=${role}]` : ''}${label ? ` "${label}"` : text ? ` "${text}"` : ''}`
   }
   const hits: { el: Element; r: DOMRect; pct: number; position: string }[] = []
+  // Toasts, chat bubbles and corner badges: too small to cover the viewport, but a full-page
+  // screenshot paints them once at their viewport position, over whatever content is there.
+  const small: { el: Element; pct: number }[] = []
   for (const el of Array.from(document.body.querySelectorAll('*'))) {
     const cs = getComputedStyle(el)
     if (cs.position !== 'fixed' && cs.position !== 'sticky') continue
@@ -397,16 +403,31 @@ function fixedOverlays(): string[] {
     const h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0))
     const pct = (w * h) / (vw * vh)
     if (pct >= 0.15) hits.push({ el, r, pct, position: cs.position })
+    // Sticky elements scroll with the page, so only fixed ones land on unrelated content.
+    // Empty toast regions and visually hidden helpers have no paintable size.
+    else if (cs.position === 'fixed' && w >= 24 && h >= 16) small.push({ el, pct })
   }
   hits.sort((a, b) => b.pct - a.pct)
   // Report outermost layers only; a fixed child of a reported layer is the same overlay.
-  return hits
+  const outer = hits
     .filter((h, i) => !hits.slice(0, i).some((o) => o.el.contains(h.el)))
     .slice(0, 3)
-    .map(
+  small.sort((a, b) => b.pct - a.pct)
+  const covered = (el: Element): boolean =>
+    outer.some((o) => o.el.contains(el)) || small.some((o) => o.el !== el && o.el.contains(el))
+  return [
+    ...outer.map(
       (h) =>
         `${h.position === 'sticky' ? 'Sticky' : 'Fixed'} overlay covers ${Math.round(h.pct * 100)}% of viewport: ${sel(h.el)}. Dismiss it with initScripts or a steps click.`,
-    )
+    ),
+    ...small
+      .filter((h) => !covered(h.el))
+      .slice(0, 3)
+      .map(
+        (h) =>
+          `Fixed element is painted over page content in full-page screenshots: ${sel(h.el)}. Dismiss it with initScripts or a steps click, or mask it.`,
+      ),
+  ]
 }
 
 /** A Next.js link prefetch (or RSC fetch) that Chromium cancelled; users never see it. */
@@ -427,6 +448,27 @@ export function isAbortedPrefetch(
   } catch {
     return false
   }
+}
+
+/**
+ * How capture treats a request that failed with no HTTP status.
+ * - ignore: a cancel users never see (router prefetch), or an aborted image; the DOM check
+ *   (brokenImages) still flags any img that did not load.
+ * - warn: a cancelled Server Action. Not a server failure, but an action that never finished
+ *   can leave state wrong, so review should see it without the tile turning red.
+ * - flag: everything else, including an aborted main document.
+ */
+export function classifyFailedRequest(
+  errorText: string | undefined,
+  url: string,
+  headers: Record<string, string>,
+  resourceType: string,
+): 'ignore' | 'warn' | 'flag' {
+  if (isAbortedPrefetch(errorText, url, headers)) return 'ignore'
+  if (!errorText?.includes('ERR_ABORTED')) return 'flag'
+  if (resourceType === 'image') return 'ignore'
+  if (headers['next-action'] !== undefined) return 'warn'
+  return 'flag'
 }
 
 export function requestFailureCode(errorText?: string): string {
@@ -626,13 +668,23 @@ async function captureTile(
         requestErrors.length >= 20
       )
         return
-      // A router cancelling its own speculative request is not a defect. Next.js aborts link
-      // prefetches when it has what it needs, which flagged every tile of a healthy app.
-      if (
-        status === undefined &&
-        isAbortedPrefetch(request.failure()?.errorText, request.url(), request.headers())
-      )
-        return
+      // A client cancelling its own request is not a server defect: Next.js aborts link
+      // prefetches and Server Actions, which flagged every tile of healthy apps (#124).
+      if (status === undefined) {
+        const kind = classifyFailedRequest(
+          request.failure()?.errorText,
+          request.url(),
+          request.headers(),
+          request.resourceType(),
+        )
+        if (kind === 'ignore') return
+        if (kind === 'warn') {
+          recordedRequests.add(request)
+          const warning = `Server Action cancelled before it finished: ${safeUrl(request.url()).slice(0, 200)}`
+          if (!tile.warnings?.includes(warning)) tile.warnings = [...(tile.warnings ?? []), warning]
+          return
+        }
+      }
       recordedRequests.add(request)
       requestErrors.push({
         url: safeUrl(request.url()).slice(0, 500),
@@ -685,7 +737,7 @@ async function captureTile(
       tile.warnings = [...(tile.warnings ?? []), 'network never went idle; captured after load']
     })
     const finalPath = new URL(page.url()).pathname
-    if (finalPath.replace(/\/$/, '') !== (job.path.split('?')[0] ?? '').replace(/\/$/, '')) {
+    if (finalPath.replace(/\/$/, '') !== new URL(url).pathname.replace(/\/$/, '')) {
       tile.redirectedTo = finalPath
     }
     stage = 'state recipe'
@@ -730,6 +782,7 @@ async function captureTile(
     let buf = await screenshot()
     if (manifest.capture?.stabilityAttempts) {
       tile.stability = 'unstable'
+      let previous = buf
       for (let attempt = 1; attempt < manifest.capture.stabilityAttempts; attempt++) {
         await page.waitForTimeout(150)
         const next = await screenshot()
@@ -738,13 +791,21 @@ async function captureTile(
           buf = next
           break
         }
+        previous = buf
         buf = next
       }
-      if (tile.stability === 'unstable')
+      if (tile.stability === 'unstable') {
+        tile.flake = explainFlake(previous, buf, manifest.capture.stabilityAttempts, {
+          animations: manifest.capture.animations,
+          fontsUnsettled: tile.warnings?.some((w) =>
+            w.startsWith('fonts or images did not settle'),
+          ),
+        })
         tile.warnings = [
           ...(tile.warnings ?? []),
-          'Screenshot did not stabilize within the configured attempt budget',
+          `Screenshot did not stabilize within the configured attempt budget. ${tile.flake.hint}`,
         ]
+      }
     }
     writeFileSync(join(outDir, file), buf)
     tile.imageHash = sha256(buf)
@@ -851,6 +912,8 @@ export interface CaptureOptions {
   /** Written to run.json instead of baseUrl when the capture reaches the app by another name. */
   recordedBaseUrl?: string
   routes?: string[]
+  /** Capture only this slice of the planned tiles; see assignShards. */
+  shard?: ShardInfo
   concurrency: number
   log?: (s: string) => void
 }
@@ -881,13 +944,35 @@ export async function assertReachable(baseUrl: string, timeoutMs = 10000): Promi
   }
 }
 
+/** Keep this shard's jobs; tiles of other shards stay in coverage as `filtered`, not failed. */
+function applyShard(
+  all: CaptureJob[],
+  coverage: CoverageEntry[],
+  shard?: ShardInfo,
+): { jobs: CaptureJob[]; shardCoverage: CoverageEntry[] } {
+  if (!shard) return { jobs: all, shardCoverage: coverage }
+  const owners = assignShards(all, shard.total)
+  const jobs = all.filter((_, i) => owners[i] === shard.index)
+  const mine = new Set(jobs.map((j) => tileId(j.route, j.state.name, j.viewport, j.theme)))
+  return {
+    jobs,
+    shardCoverage: coverage.map((entry) =>
+      entry.outcome === 'planned' && !mine.has(entry.id)
+        ? { ...entry, outcome: 'filtered', reason: OTHER_SHARD }
+        : entry,
+    ),
+  }
+}
+
 export async function runCapture(
   opts: CaptureOptions,
 ): Promise<{ run: RunRecord; dir: string; skipped: string[] }> {
   const manifest = validateManifest({ ...opts.manifest, baseUrl: opts.baseUrl }, opts.root)
-  const { jobs, skipped, coverage } = planJobs(manifest, opts.routes)
-  if (!jobs.length)
+  const planned = planJobs(manifest, opts.routes)
+  const { skipped, coverage } = planned
+  if (!planned.jobs.length)
     throw new Error('No capturable tiles (all states are todo, or routes filter matched nothing).')
+  const { jobs, shardCoverage } = applyShard(planned.jobs, coverage, opts.shard)
   await assertReachable(manifest.baseUrl)
   const previous = previousReviewed(opts.root)
   const startedAt = new Date()
@@ -921,7 +1006,8 @@ export async function runCapture(
     baseUrl: redactUrls(opts.recordedBaseUrl ?? manifest.baseUrl),
     tiles,
     ...(manifest.themes.only ? { themesOnly: manifest.themes.only } : {}),
-    coverage: coverage.map((entry) => {
+    ...(opts.shard ? { shard: opts.shard } : {}),
+    coverage: shardCoverage.map((entry) => {
       if (entry.outcome !== 'planned') return entry
       const tile = tiles.find((t) => t.id === entry.id)
       return { ...entry, outcome: tile && !tile.error ? 'captured' : 'failed', reason: tile?.error }
@@ -942,7 +1028,7 @@ export async function runCapture(
 }
 
 /** The latest run's tiles and decisions, or null when there is none or its files are unreadable. */
-function previousReviewed(
+export function previousReviewed(
   root: string,
 ): { id: string; tiles: Tile[]; review: ReturnType<typeof loadReview> } | null {
   try {
