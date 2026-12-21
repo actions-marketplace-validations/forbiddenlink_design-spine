@@ -52,6 +52,7 @@ export function spineListTiles(root: string, status?: TileStatus) {
       state: t.state,
       viewport: t.viewport,
       theme: t.theme,
+      ...(t.browser && t.browser !== 'chromium' ? { browser: t.browser } : {}),
       imagePath: join(dir, t.file),
       imageHash: t.imageHash ?? null,
       status: statusOf(review, t.id),
@@ -146,7 +147,7 @@ const err = (message: string) => ({
 
 export function createSpineMcpServer(root: string): Server {
   const server = new Server(
-    { name: 'design-spine', version: '0.8.0' },
+    { name: 'design-spine', version: '0.9.0' },
     { capabilities: { tools: {} } },
   )
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }))
