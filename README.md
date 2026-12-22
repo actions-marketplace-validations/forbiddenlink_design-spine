@@ -103,12 +103,12 @@ In CI, add the action after the step that starts your app, and commit `design-sp
 
 ```yaml
 - run: npm run build && (npm start &) && npx wait-on http://localhost:3000
-- uses: forbiddenlink/design-spine@v0.9.1
+- uses: forbiddenlink/design-spine@v0.10.0
   with:
     base-url: http://localhost:3000
 ```
 
-The job fails when any screen changes from its approved baseline. The action writes a pass/fail summary with a table of changed tiles to the job summary, and uploads two artifacts: `design-spine-run` (the captures) and `design-spine-report` (a single offline HTML file with the screenshots). Reviewers open the report instead of unzipping the run. In a matrix, artifact names must be unique within a workflow run, so set `name-suffix` to a value that differs per job (for example `name-suffix: ${{ matrix.os }}`); the artifacts become `design-spine-run-<suffix>` and `design-spine-report-<suffix>`. Empty keeps the names above. To require the check in branch protection, set `commit-status: "true"` (needs `statuses: write`); it posts `design-spine`, or `design-spine/<suffix>`, as failure, pending ("Review needed: N changed screens") or success. See [docs/USAGE.md](docs/USAGE.md).
+The job fails when any screen changes from its approved baseline. The action writes a pass/fail summary with a table of changed tiles to the job summary, and uploads two artifacts: `design-spine-run` (the captures) and `design-spine-report.html` (one offline HTML file with the screenshots). The summary links the report, and it opens in the browser without a download. In a matrix, artifact names must be unique within a workflow run, so set `name-suffix` to a value that differs per job (for example `name-suffix: ${{ matrix.os }}`); the artifacts become `design-spine-run-<suffix>` and `design-spine-report-<suffix>.html`. Empty keeps the names above. To require the check in branch protection, set `commit-status: "true"` (needs `statuses: write`); it posts `design-spine`, or `design-spine/<suffix>`, as failure, pending ("Review needed: N changed screens") or success. See [docs/USAGE.md](docs/USAGE.md).
 
 To also post that summary on the pull request, set `comment: "true"` and grant the job write access to pull requests. The action keeps one comment, marked `<!-- design-spine -->`, and edits it on each push:
 
@@ -117,7 +117,7 @@ permissions:
   contents: read
   pull-requests: write
 steps:
-  - uses: forbiddenlink/design-spine@v0.9.1
+  - uses: forbiddenlink/design-spine@v0.10.0
     with:
       comment: "true"
 ```

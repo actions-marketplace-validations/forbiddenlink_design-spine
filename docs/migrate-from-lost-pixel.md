@@ -121,7 +121,7 @@ After:
 
 ```yaml
 - run: npm run build && (npm start &) && npx wait-on http://localhost:3000
-- uses: forbiddenlink/design-spine@v0.9.1
+- uses: forbiddenlink/design-spine@v0.10.0
   with:
     base-url: http://localhost:3000
 ```
@@ -133,7 +133,7 @@ Then:
 3. Capture your baselines with `spine capture --docker`. The action captures in the same pinned Linux image by default, so a baseline approved on your laptop matches CI. See [Matching CI baselines](USAGE.md#matching-ci-baselines).
 4. Optional inputs: `comment: "true"` posts one sticky pull request comment, `commit-status: "true"` posts a `design-spine` status you can require in branch protection, and `allow-new: "true"` reports a captured screen with no baseline as new instead of failing the job.
 
-The job fails when any screen differs from its approved baseline. It uploads two artifacts, `design-spine-run` and `design-spine-report`. A reviewer opens the report, a single offline HTML file, instead of unzipping the run.
+The job fails when any screen differs from its approved baseline. It uploads two artifacts, `design-spine-run` and `design-spine-report.html`. The job summary links the report, one offline HTML file that opens in the browser.
 
 To accept a change in CI, download the run artifact into `.design-spine/runs/`, run `spine review --run <id>`, approve, run `spine approve --run <id>`, and commit the new baselines.
 
@@ -144,5 +144,5 @@ To accept a change in CI, download the run artifact into `.design-spine/runs/`, 
 - **Everything is local.** Screenshots are never uploaded. That also means nothing keeps your history for you: prune old runs with `spine prune`, and keep baselines in git.
 - **More tiles than you had.** Each route is captured at every viewport and in both themes, and `spine plan --all-states` can draft more states per route. Expect a larger first review, then small ones.
 - **Extra checks.** Capture also flags horizontal overflow, console and page errors, broken images, blank regions and failed requests. You may see findings on screens that Lost Pixel passed, because it did not look for them.
-- **Different comparison.** Design Spine compares per pixel with a tolerance, can fail on a faint color shift it calls "subtle", and can fail when the accessibility tree changes while pixels do not (`ariaSnapshots`). Numbers will not line up with Lost Pixel's threshold, so expect to tune.
+- **Different comparison.** Design Spine compares per pixel with a tolerance, fails on a small change in one area even on a long page (`--max-region`), can fail on a faint color shift it calls "subtle", and can fail when the accessibility tree changes while pixels do not (`ariaSnapshots`). Numbers will not line up with Lost Pixel's threshold, so expect to tune.
 - **Chromium only, and Bun underneath.** Read the [Limits](../README.md#limits) section before you commit. Windows is not verified.

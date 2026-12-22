@@ -5,7 +5,7 @@ import { Worker } from 'node:worker_threads'
 import { PNG } from 'pngjs'
 import { ariaIntact, structureDiff } from './aria.ts'
 import { type CauseGroup, type CauseInput, changeShape, groupByCause } from './cause.ts'
-import { compareImages, ignoredBoxes, pixelVerdict } from './diff.ts'
+import { compareImages, DEFAULT_MAX_REGION_PIXELS, ignoredBoxes, pixelVerdict } from './diff.ts'
 import { compatibleProvenance, findingsMatch } from './gate.ts'
 import { containedPng, readJson } from './runs.ts'
 import type { BaselineEntry, Box, RunRecord } from './types.ts'
@@ -44,6 +44,8 @@ export interface ComparisonSnapshot {
   report: {
     comparedAt: string
     threshold: number
+    /** Limit on changed pixels in one area; absent when it is off. */
+    maxRegionPixels?: number
     tiles: Record<string, ComparisonEntry>
     /** Changed tiles that share a change signature; groups of two or more only. */
     groups: CauseGroup[]
@@ -142,10 +144,13 @@ export function* comparisonSteps(
       : fallback
   const threshold = unit(config?.threshold, 0.002)
   const pixelThreshold = unit(config?.pixelThreshold, 0.1)
-  // diff --max-region fails a tile on one large changed area; review must call it changed too.
-  const maxRegion =
-    Number.isSafeInteger(config?.maxRegionPixels) && (config?.maxRegionPixels ?? 0) > 0
-      ? config?.maxRegionPixels
+  // Review must call a tile changed whenever diff did. A diff.json without the field, or with 0,
+  // came from a diff that had no region limit; with no diff yet, use the default diff will use.
+  const recorded = config?.maxRegionPixels ?? 0
+  const maxRegion = !config
+    ? DEFAULT_MAX_REGION_PIXELS
+    : Number.isSafeInteger(recorded) && recorded > 0
+      ? recorded
       : undefined
   const manifest = readJson<{ tiles?: Record<string, BaselineEntry> }>(
     join(baselineDir, 'manifest.json'),
@@ -275,6 +280,7 @@ export function* comparisonSteps(
     report: {
       comparedAt: new Date().toISOString(),
       threshold,
+      ...(maxRegion ? { maxRegionPixels: maxRegion } : {}),
       tiles,
       groups: groupByCause(causes),
     },
